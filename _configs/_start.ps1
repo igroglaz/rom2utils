@@ -13,28 +13,45 @@ if (-not $createdNew) {
     exit
 }
 
+# True while any server / hat process or any of our cmd windows still exists
+function Test-A2Running {
+    if (Get-Process -Name 'a2serv*', 'redhat' -ErrorAction SilentlyContinue) { return $true }
+    $win = Get-Process -Name cmd -ErrorAction SilentlyContinue |
+           Where-Object { $_.MainWindowTitle -like '*a2_server*' -or
+                          $_.MainWindowTitle -like '*a2_hat*' -or
+                          $_.MainWindowTitle -like '*a2_launcher*' }
+    return [bool]$win
+}
+
 try {
     while ($true) {
-        # Step 0: Kill existing processes
         Set-Location "C:\Allods2\"
-        Start-Process -FilePath "cmd.exe" -ArgumentList "/c kill.cmd" -Wait
 
-        # Delay to close existing servers
-        Start-Sleep -Seconds 11
-
-        # Delay to prevent double restart
-        Start-Sleep -Seconds 60
+        # Step 0: Kill existing processes (skipped entirely on a clean start),
+        # then wait only as long as it actually takes for them to disappear.
+        for ($try = 1; ($try -le 3) -and (Test-A2Running); $try++) {
+            Start-Process -FilePath "cmd.exe" -ArgumentList "/c kill.cmd" -Wait
+            $deadline = (Get-Date).AddSeconds(30)
+            while ((Test-A2Running) -and ((Get-Date) -lt $deadline)) {
+                Start-Sleep -Milliseconds 500
+            }
+        }
+        if (Test-A2Running) {
+            Write-Host "WARNING: some A2 processes are still alive after kill, continuing anyway" -ForegroundColor Yellow
+        }
 
         # Step 1: Start allods.cmd
+        # (double start is prevented by the mutex above, by the process / window-title
+        #  checks in allods.cmd and by wait_free in server.cmd)
         Start-Process -FilePath "cmd.exe" -ArgumentList "/c allods.cmd"
 
-        # Step 2: Wait for the set time
-        $current_hour = (Get-Date).Hour
-        $current_minute = (Get-Date).Minute
-        $current_time = $current_hour * 60 + $current_minute
-        $restart_time = $restart_hour * 60 + $restart_minute
-        $waiting_time = ($restart_time - $current_time + 24 * 60) % (24 * 60)
-        Start-Sleep -Seconds ($waiting_time * 60)
+        # Step 2: Wait until the next restart time.
+        # The target is an absolute moment strictly in the future, so the same
+        # restart time can never fire twice in a row.
+        $now = Get-Date
+        $target = Get-Date -Hour $restart_hour -Minute $restart_minute -Second 0 -Millisecond 0
+        if ($target -le $now) { $target = $target.AddDays(1) }
+        Start-Sleep -Seconds ([int][math]::Ceiling(($target - $now).TotalSeconds))
 
         # Step 3: Server restart notice
         $msgCmd = "C:\Allods2\msg.cmd"
